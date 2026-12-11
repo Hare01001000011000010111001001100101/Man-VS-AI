@@ -210,6 +210,7 @@ public static partial class DuelMod
             string attempt = Path.Combine(folder, "replays", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(attempt);
             File.Copy(source, Path.Combine(attempt, "checkpoint.json"));
+            SaveWorkerProfile(attempt);
             StopNativeWorker();
             parking = new CaptureParkingWindow();
             replayDock = new SpectatorDock(tree, attempt, DuelText.Get("이 층 AI 재도전", "AI Combat Retry", "AI 战斗重试"));

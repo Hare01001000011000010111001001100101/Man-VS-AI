@@ -45,6 +45,7 @@ public static partial class DuelMod
     {
         if (nativeSave == null || IsManualReplay || manualStage != ManualReplayStage.None ||
             !started || suspendingMatch || self.Phase != Phase.Playing ||
+            !ReferenceEquals(RunManager.Instance.DebugOnlyGetState(), trackedRun) ||
             !RunManager.Instance.ShouldSave || !nativeSave.HasRunSave) return;
 
         try

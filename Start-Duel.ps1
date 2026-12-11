@@ -31,7 +31,10 @@ function New-Seed {
     -join ($bytes | ForEach-Object { $alphabet[$_ -band 31] })
 }
 function Read-Json($Path) {
-    $object = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    Convert-JsonToMap (Get-Content -LiteralPath $Path -Raw)
+}
+function Convert-JsonToMap($Json) {
+    $object = $Json | ConvertFrom-Json
     $values = @{}
     foreach ($property in $object.PSObject.Properties) { $values[$property.Name] = $property.Value }
     $values
@@ -87,11 +90,21 @@ function Get-BundledAdvisor($Engine) {
         'SpireAdvisor.dll', 'SpireAdvisor.json', 'server\advisor_server.py', 'vocab\vocab.json'
     )
 }
-function Copy-Tree($From, $To, [switch]$GameFiles) {
+function Copy-Tree($From, $To, [switch]$GameFiles, [switch]$ModConfig) {
     $options = @('/E','/R:1','/W:1','/NFL','/NDL','/NJH','/NJS','/NP','/XJ')
     if ($GameFiles) { $options += @('/XD','mods') }
-    robocopy.exe $From $To @options
+    if ($ModConfig) { $options += @('/XD','scratch','logs') }
+    robocopy.exe $From $To @options | Out-Host
     if ($LASTEXITCODE -ge 8) { throw "파일 복사 실패 ($LASTEXITCODE) $From" }
+}
+function Clear-CompanionMods {
+    if (!(Test-Path -LiteralPath $companionDirectory)) { return }
+    $directory = Get-Item -LiteralPath $companionDirectory
+    if ($directory.FullName -ne (Join-Path (Join-Path $duelGame 'mods') 'SpireDuel-companions') -or
+        ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'AI 동반 모드 폴더의 경로를 확인할 수 없습니다.'
+    }
+    Remove-Item -LiteralPath $directory.FullName -Recurse -Force
 }
 function Stop-LaunchedProcess($Process) {
     if ($null -eq $Process -or $Process.HasExited) { return }
@@ -112,10 +125,16 @@ function Start-LocalGame($Side, $ProfileId, $ParentWindow) {
     $settings = Read-Json (Join-Path $assets 'settings.save')
     if ($GameLanguage) { $settings.language = $GameLanguage }
     $useAdvisor = $Side -eq 'ai' -or $HeadlessSmoke
-    $settings.mod_settings = @{ mods_enabled = $true; mod_list = @(
+    $modList = @(
         @{ id = 'SpireDuel'; is_enabled = $true; source = 'mods_directory' }
         @{ id = 'SpireAdvisor'; is_enabled = $useAdvisor; source = 'mods_directory' }
-    )}
+    )
+    if ($Side -eq 'ai' -and $workerProfile) {
+        $modList += @($workerProfile.Mods | ForEach-Object {
+            @{ id = $_.Id; is_enabled = $true; source = 'mods_directory' }
+        })
+    }
+    $settings.mod_settings = @{ mods_enabled = $true; mod_list = $modList }
     $settings.skip_intro_logo = $true
     $settings.limit_fps_in_background = $false
     $settings.window_position = @{ X = 24; Y = 42 }
@@ -131,6 +150,22 @@ function Start-LocalGame($Side, $ProfileId, $ParentWindow) {
     Set-Json (Join-Path $profile 'settings.save') $settings
     $prefs = Read-Json (Join-Path $assets 'prefs.save')
     $prefs.upload_data = $false
+    if ($Side -eq 'ai' -and $workerProfile) {
+        $progressPath = Join-Path $saves 'progress.save'
+        if (!(Test-Path -LiteralPath $progressPath) -and !(Test-Path -LiteralPath ($progressPath + '.backup'))) {
+            Write-Text $progressPath $workerProfile.Progress
+        }
+        $prefs = Convert-JsonToMap $workerProfile.Preferences
+        $prefs.upload_data = $false
+        $legacyConfig = $workerProfile.LegacyConfigPath
+        if ($legacyConfig -and (Test-Path -LiteralPath $legacyConfig -PathType Container)) {
+            Copy-Tree $legacyConfig (Join-Path $roaming 'SlayTheSpire2\mod_configs')
+        }
+        $accountConfig = $workerProfile.AccountConfigPath
+        if ($accountConfig -and (Test-Path -LiteralPath $accountConfig -PathType Container)) {
+            Copy-Tree $accountConfig (Join-Path $profile 'mod_data') -ModConfig
+        }
+    }
     if ($HeadlessSmoke) { $prefs.fast_mode = 'instant' }
     Set-Json (Join-Path $saves 'prefs.save') $prefs
 
@@ -165,7 +200,7 @@ function Start-LocalGame($Side, $ProfileId, $ParentWindow) {
             # The Windows engine initially uses an owned popup. Keep it outside the
             # desktop until the mod has attached it as a child of the hidden host.
             $gameArgs += @('--position', '-4096,-4096')
-            if ($captureOverrideOwned) { $gameArgs += @('--rendering-driver', 'vulkan') }
+            if ($captureTuningEnabled) { $gameArgs += @('--rendering-driver', 'vulkan') }
             $info.EnvironmentVariables['STS2_DUEL_CAPTURE'] = '1'
             if ($WarmNative) { $info.EnvironmentVariables['STS2_DUEL_WARM'] = '1' }
             $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
@@ -204,6 +239,9 @@ $duelGame = Join-Path $RuntimeRoot 'game'
 $gameExe = Join-Path $duelGame 'SlayTheSpire2.exe'
 $advisor = Join-Path $duelGame 'mods\SpireAdvisor'
 $duelModDir = Join-Path $duelGame 'mods\SpireDuel'
+$companionDirectory = Join-Path $duelGame 'mods\SpireDuel-companions'
+$ownsCompanionDirectory = $false
+$workerProfile = $null
 $installed = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'SpireDuel.dll') -PathType Leaf
 $build = if ($installed) { Join-Path $PSScriptRoot 'SpireDuel.dll' } else { Join-Path $PSScriptRoot 'build\SpireDuel.dll' }
 $runtime = Split-Path $duelGame
@@ -213,6 +251,7 @@ $human = $null
 $opponent = $null
 $server = $null
 $captureOverrideOwned = $false
+$captureTuningEnabled = $false
 $captureOverride = Join-Path $duelGame 'override.cfg'
 $captureTuning = @'
 [rendering]
@@ -305,6 +344,13 @@ try {
     $config.show_topbar_winrate = $false
     $config.assist_click_enabled = $false
     $config.log_decisions = [bool]$HeadlessSmoke
+    $timingPath = if ($NativeMatch) { Join-Path $NativeMatch 'ai-timing.json' } else { $null }
+    if ($timingPath -and (Test-Path -LiteralPath $timingPath)) {
+        $timing = Read-Json $timingPath
+        foreach ($key in $timing.Keys) {
+            if ($key -like 'autoplay_delay_*' -and $config.ContainsKey($key)) { $config[$key] = [int]$timing[$key] }
+        }
+    }
     if ($HeadlessSmoke) {
         foreach ($key in @($config.Keys) -like 'autoplay_delay_*') { $config[$key] = 70 }
     }
@@ -313,6 +359,29 @@ try {
         Join-Path $runtime ('matches\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     }
     New-Item -ItemType Directory -Path $session -Force | Out-Null
+    Clear-CompanionMods
+    $workerProfilePath = Join-Path $session 'player-profile.json'
+    if ($NativeMatch -and (Test-Path -LiteralPath $workerProfilePath)) {
+        $workerProfile = Get-Content -LiteralPath $workerProfilePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($workerProfile.Mods.Count -gt 0) {
+            New-Item -ItemType Directory -Path $companionDirectory | Out-Null
+            $ownsCompanionDirectory = $true
+            $index = 0
+            foreach ($mod in $workerProfile.Mods) {
+                $destination = Join-Path $companionDirectory ([string]$index++)
+                New-Item -ItemType Directory -Path $destination | Out-Null
+                if ($null -eq $mod.Files) {
+                    Copy-Tree $mod.Path $destination
+                } else {
+                    foreach ($name in $mod.Files) {
+                        if ([IO.Path]::GetFileName($name) -ne $name) { continue }
+                        $file = Join-Path $mod.Path $name
+                        if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $destination }
+                    }
+                }
+            }
+        }
+    }
     Write-Text (Join-Path $runtime 'last-match.txt') $session
     $matchSettings = Join-Path $session 'match.json'
     if ($DeathReplay) {
@@ -337,12 +406,16 @@ try {
             throw '플레이어 게임 창을 열지 못했습니다. human\game.log를 확인하세요.'
         }
     }
-    if ($NativeMatch -and !(Test-Path -LiteralPath $captureOverride)) {
-        $overrideFile = [IO.File]::Open($captureOverride, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-        $captureOverrideOwned = $true
-        $bytes = $utf8.GetBytes($captureTuning)
-        try { $overrideFile.Write($bytes, 0, $bytes.Length) }
-        finally { $overrideFile.Dispose() }
+    if ($NativeMatch) {
+        if (!(Test-Path -LiteralPath $captureOverride)) {
+            $overrideFile = [IO.File]::Open($captureOverride, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            $captureOverrideOwned = $true
+            $bytes = $utf8.GetBytes($captureTuning)
+            try { $overrideFile.Write($bytes, 0, $bytes.Length) }
+            finally { $overrideFile.Dispose() }
+        }
+        $existingTuning = [IO.File]::ReadAllText($captureOverride).Trim().Replace("`r`n", "`n")
+        $captureTuningEnabled = $existingTuning -eq $captureTuning.Trim().Replace("`r`n", "`n")
     }
     $opponent = Start-LocalGame 'ai' 190902 $parentHandle
 
@@ -415,5 +488,6 @@ try {
         [IO.File]::ReadAllText($captureOverride) -eq $captureTuning) { [IO.File]::Delete($captureOverride) }
     if (!$NativeMatch) { Stop-LaunchedProcess $human }
     Stop-LaunchedProcess $server
+    if ($ownsCompanionDirectory) { Clear-CompanionMods }
     if ($null -ne $lock) { $lock.Dispose() }
 }

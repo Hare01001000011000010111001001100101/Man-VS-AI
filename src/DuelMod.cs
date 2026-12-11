@@ -12,6 +12,7 @@ using MegaCrit.Sts2.Core.Entities.Save;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -38,6 +39,7 @@ public static partial class DuelMod
     private static ulong startAt;
     private static bool launching;
     private static bool started;
+    private static ulong runMissingSince;
     private static bool simulatedLoss;
     private static RunState? trackedRun;
     private static Progress self = DuelRules.Loading;
@@ -84,6 +86,8 @@ public static partial class DuelMod
             await game.GameStartupComplete;
             if (ai && DisplayServer.GetName() != "headless") MuteWorkerFmod();
 #if SPIREDUEL_TESTS
+            if (ai && WorkshopUndo == "Installed")
+                GD.Print($"[SpireDuel] Workshop AI speed: {ReadInstalledSpeed():F1}");
             if (await RunFloorEngineReplayCheck()) return;
 #endif
             harmony.Patch(AccessTools.Method(typeof(NMapScreen), nameof(NMapScreen.OnMapPointSelectedLocally)),
@@ -92,12 +96,21 @@ public static partial class DuelMod
                 prefix: Patch(nameof(BeforeNextAct)));
             harmony.Patch(AccessTools.Method(typeof(RunManager), nameof(RunManager.OnEnded)),
                 postfix: Patch(nameof(AfterRunEnded)));
+            if (nativeHost)
+                harmony.Patch(AccessTools.Method(typeof(RunManager), nameof(RunManager.Launch)),
+                    postfix: Patch(nameof(AfterReloadedRunLaunch)));
             InstallReplayHooks();
             var autoplay = AppDomain.CurrentDomain.GetAssemblies()
                 .Select(assembly => assembly.GetType("SpireAdvisor.Game.AutoPlay"))
                 .FirstOrDefault(type => type != null);
             if (autoplay != null)
+            {
                 harmony.Patch(AccessTools.Method(autoplay, "Tick"), prefix: Patch(nameof(BeforeAutoPlay)));
+                if (ai) InstallAiEndTurnTiming(autoplay);
+#if SPIREDUEL_TESTS
+                if (ai && WorkshopUndo == "Timing") InstallAiTimingProbe(autoplay);
+#endif
+            }
             else if (ai || smoke)
                 throw new InvalidOperationException(DuelText.Get("SpireAdvisor 모드를 불러오지 못했습니다.", "Could not load SpireAdvisor.", "无法加载 SpireAdvisor。"));
             tree.ProcessFrame += Tick;
@@ -175,8 +188,13 @@ public static partial class DuelMod
                 seed = settings.seed;
             }
             var model = ModelDb.AllCharacters.First(item => item.Id.Entry.Equals(character, StringComparison.OrdinalIgnoreCase));
-            var player = Player.CreateForNewRun(model, UnlockState.all, 1);
-            if (!nativeHost) SaveManager.Instance.SetFtuesEnabled(false);
+            var unlocks = smoke ? UnlockState.all : SaveManager.Instance.GenerateUnlockStateFromProgress();
+            var player = Player.CreateForNewRun(model, unlocks, 1);
+            if (!nativeHost)
+            {
+                NModalContainer.Instance?.Clear();
+                SaveManager.Instance.SetFtuesEnabled(false);
+            }
             if (nativeHost)
             {
                 loadingOverlay?.Update(embarking: true, failed: false, message: "");
@@ -256,10 +274,13 @@ public static partial class DuelMod
             if (ai) UpdateSpectator();
             if (started && self.Phase == Phase.Playing)
             {
-                if (!ReferenceEquals(RunManager.Instance.DebugOnlyGetState(), trackedRun))
-                    self = self with { Phase = Phase.Cancelled, Room = DuelText.Get("런 종료", "Run ended", "冒险结束") };
-                else
+                if (ReferenceEquals(RunManager.Instance.DebugOnlyGetState(), trackedRun))
+                {
+                    runMissingSince = 0;
                     ObserveRun();
+                }
+                else if (!nativeHost || RunReplacementTimedOut())
+                    self = self with { Phase = Phase.Cancelled, Room = DuelText.Get("런 종료", "Run ended", "冒险结束") };
             }
             SetResult();
             Publish();
@@ -283,6 +304,32 @@ public static partial class DuelMod
         {
             Fail(error);
         }
+    }
+
+    private static bool RunReplacementTimedOut()
+    {
+        // Floor-restart mods temporarily clear RunManager before launching the saved run.
+        ulong now = Time.GetTicksMsec();
+        if (runMissingSince == 0) runMissingSince = now;
+        return now - runMissingSince >= 30_000;
+    }
+
+    private static void AfterReloadedRunLaunch(RunState __result)
+    {
+        if (!started || nativeSave == null || suspendingMatch || IsManualReplay ||
+            self.Phase != Phase.Playing || trackedRun is not { } previous || ReferenceEquals(__result, previous) ||
+            __result.Rng.StringSeed != previous.Rng.StringSeed || __result.AscensionLevel != previous.AscensionLevel ||
+            __result.Players.Count != 1 || __result.Players[0].Character.Id != previous.Players[0].Character.Id)
+            return;
+
+        trackedRun = __result;
+        runMissingSince = 0;
+        self = self with { Cleared = Math.Min(self.Cleared, __result.TotalFloor - 1) };
+        clearedCombat = null;
+        entranceRoom = null;
+        entranceSave = null;
+        review?.ResetAfterReload();
+        GD.Print($"[SpireDuel] Reattached duel after floor restart at floor {__result.TotalFloor}");
     }
 
     private static void ObserveRun()
@@ -317,6 +364,7 @@ public static partial class DuelMod
         if (IsReplayWorker || IsManualReplay || suspendingMatch || exitingOpponent) return false;
         if (nativeHost && trackedRun == null) return true;
         if (!started || self.Phase != Phase.Playing) return false;
+        if (!ReferenceEquals(RunManager.Instance.DebugOnlyGetState(), trackedRun)) return false;
         if (__instance.IsOpen && __instance.IsTravelEnabled && !__instance.IsTraveling && point.IsEnabled)
         {
             ObserveRun();
@@ -397,9 +445,10 @@ public static partial class DuelMod
         }
     }
 
-    private static bool BeforeAutoPlay()
+    private static bool BeforeAutoPlay(object? __instance)
     {
         if (exitingOpponent) return false;
+        if (ai && __instance != null) ApplyAiTiming(__instance);
         if (IsReplayWorker) return started && self.Phase == Phase.Playing &&
             CombatManager.Instance.IsInProgress;
         if (nativeHost) return folder.Length == 0;

@@ -237,6 +237,15 @@ internal sealed class DuelReview
         firstDeviation = null;
     }
 
+    internal void ResetAfterReload()
+    {
+        sent = null;
+        latest = null;
+        chosen = null;
+        lastAskedTurn = null;
+        ResetTurn();
+    }
+
     internal void Record(Moment moment)
     {
         Compared++;

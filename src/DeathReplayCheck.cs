@@ -237,7 +237,7 @@ public static partial class DuelMod
         {
             if (manualScreenshotAt == 0) manualScreenshotAt = Time.GetTicksMsec() + 1000;
             if (Time.GetTicksMsec() < manualScreenshotAt) return;
-            if (BeforeAutoPlay() || RunManager.Instance.ShouldSave || SaveManager.Instance.HasRunSave ||
+            if (BeforeAutoPlay(null) || RunManager.Instance.ShouldSave || SaveManager.Instance.HasRunSave ||
                 !ReferenceEquals(RunManager.Instance.DebugOnlyGetState(), manualRun))
                 throw new InvalidOperationException("The current game must run a manual, isolated combat.");
             manualTestApplied = true;

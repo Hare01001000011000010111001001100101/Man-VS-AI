@@ -15,6 +15,7 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Localization.Fonts;
 using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Events;
@@ -34,6 +35,9 @@ namespace SpireDuel;
 public static partial class DuelMod
 {
     private sealed record WorkerConfig(string RuntimeRoot);
+    private sealed record WorkerMod(string Id, string Path, string[]? Files);
+    private sealed record WorkerProfile(string Progress, string Preferences, WorkerMod[] Mods,
+        string LegacyConfigPath, string AccountConfigPath);
     private sealed record MatchSettings(string character, int ascension, string seed);
     private sealed record NativeWorker(string Match, Process Process, CaptureParkingWindow Parking) : IDisposable
     {
@@ -338,11 +342,21 @@ public static partial class DuelMod
     private static void CheckMenuTest(NMainMenu menu)
     {
         if (NativeCheck == null || Time.GetTicksMsec() < nextNativeStep) return;
+        if (WorkshopUndo == "RestartTravel")
+        {
+            if (nativeTestStep != NativeCheckStage.MainMenu || menuButton?.IsVisibleInTree() != true) return;
+            string match = SavedDuel() ?? throw new InvalidOperationException("The floor restart fixture is missing.");
+            nativeTestStep = NativeCheckStage.Match;
+            _ = ResumeNativeDuel(match);
+            return;
+        }
         if (CheckResumeMenu()) return;
         switch (nativeTestStep)
         {
             case NativeCheckStage.MainMenu:
                 if (menuButton == null || !menuButton.IsVisibleInTree() || menu.SubmenuStack.SubmenusOpen) return;
+                if (WorkshopUndo == "Installed")
+                    ConfigureInstalledSpeed();
                 var singleplayer = menu.GetNode<NMainMenuTextButton>("MainMenuTextButtons/SingleplayerButton");
                 if (menuButton.GetIndex() + 1 != singleplayer.GetIndex() ||
                     menuButton.GetChild<MegaLabel>(0).Text != DisplayName)
@@ -511,6 +525,7 @@ public static partial class DuelMod
         Process? process = null;
         try
         {
+            SaveWorkerProfile(match);
             nextDock = new SpectatorDock(tree, match);
             process = CreateLauncher(ReadRuntimeRoot(), Path.Combine(match, "worker.log"), "-NativeMatch", match,
                 "-WarmNative", "-ParentWindow", nextParking.Handle.ToInt64().ToString());
@@ -593,18 +608,55 @@ public static partial class DuelMod
     private static SaveManager CreateIsolatedSave(string location)
     {
         Directory.CreateDirectory(ProjectSettings.GlobalizePath(location));
-        var save = new SaveManager(new GodotFileIo(location), true);
+        var store = new GodotFileIo(location);
+        var save = new SaveManager(store, true);
         save.InitSettingsData();
         var regularGraphics = SaveManager.Instance.SettingsSave;
         save.SettingsSave.Msaa = regularGraphics.Msaa;
         save.SettingsSave.LimitFpsInBackground = regularGraphics.LimitFpsInBackground;
         save.InitProfileId();
         if (save.CurrentProfileId != 1) save.SwitchProfileId(1);
+        var progressPath = ProgressSaveManager.GetProgressPathForProfile(save.CurrentProfileId);
+        store.CreateDirectory(Path.GetDirectoryName(progressPath)!);
+        store.WriteFile(progressPath, PlayerProgressJson(store));
         save.InitProgressData();
         save.InitPrefsData();
         save.PrefsSave.UploadData = false;
         return save;
     }
+
+    private static string PlayerProgressJson(GodotFileIo store)
+    {
+        var progress = SaveManager.Instance.Progress.ToSerializable();
+        progress.SchemaVersion = new MigrationManager(store).GetLatestVersion<SerializableProgress>();
+        return JsonSerializationUtility.ToJson(progress);
+    }
+
+    private static void SaveWorkerProfile(string match)
+    {
+        var gameModRoot = Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, "mods");
+        var mods = ModManager.GetLoadedMods()
+            .Where(mod => mod.manifest?.id is not (null or "SpireDuel" or "SpireAdvisor"))
+            .Select(mod =>
+            {
+                var manifest = mod.manifest!;
+                var path = Path.GetFullPath(mod.path);
+                bool shared = path.Equals(gameModRoot, StringComparison.OrdinalIgnoreCase) ||
+                    ModManager.Mods.Count(candidate => candidate.path == mod.path) > 1;
+                return new WorkerMod(manifest.id!, path, shared
+                    ? [manifest.id + ".json", manifest.id + ".dll", manifest.id + ".pck",
+                        ..ExtraCompanionFiles(manifest, "extraDlls"), ..ExtraCompanionFiles(manifest, "extraPcks")] : null);
+            }).ToArray();
+        var accountPath = ProjectSettings.GlobalizePath(UserDataPathProvider.GetAccountScopedBasePath("mod_data"));
+        var profile = new WorkerProfile(PlayerProgressJson(new GodotFileIo(DuelSaveLocation(match))),
+            JsonSerializationUtility.ToJson(SaveManager.Instance.PrefsSave), mods,
+            ProjectSettings.GlobalizePath("user://mod_configs"), accountPath);
+        WriteMatchJson(Path.Combine(match, "player-profile.json"), profile);
+        WriteMatchJson(Path.Combine(match, AiTimingFile), LoadAiTiming());
+    }
+
+    private static IEnumerable<string> ExtraCompanionFiles(ModManifest manifest, string field) =>
+        AccessTools.Field(typeof(ModManifest), field)?.GetValue(manifest) as IEnumerable<string> ?? [];
 
     private static void CheckOpponentProcess()
     {
@@ -713,6 +765,7 @@ public static partial class DuelMod
         loadingOverlay?.Close(fade: false);
         loadingOverlay = null;
         trackedRun = null;
+        runMissingSince = 0;
         nextAct = null;
         resumeMatch = false;
         resumeProgress = null;
@@ -751,6 +804,7 @@ public static partial class DuelMod
             return;
         }
         if (!started || peer.Phase != Phase.Playing) return;
+        if (CheckWorkshopUndo()) return;
         if (CheckResumeRun() || ResumeCheck) return;
         if (DeathDemo)
         {
