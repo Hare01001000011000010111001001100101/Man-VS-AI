@@ -45,37 +45,47 @@ function Set-Json($Path, $Data) {
 function Join-Arguments([string[]]$Values) {
     ($Values | ForEach-Object { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }) -join ' '
 }
-function Get-BundledAi {
-    $engine = Join-Path $RuntimeRoot 'engine-v1'
-    if (Test-Path -LiteralPath (Join-Path $engine 'ready')) { return $engine }
-    $archive = Join-Path $PSScriptRoot 'SpireDuel.AI-v1.zip'
-    if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
-        $archive = Join-Path $PSScriptRoot 'build\SpireDuel.AI-v1.zip'
-    }
-    if (!(Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'Man VS AI 설치 폴더에 내장 AI 파일이 없습니다.' }
+function Expand-BundledAi($Archive, $Destination, [string[]]$Required) {
+    if (Test-Path -LiteralPath (Join-Path $Destination 'ready') -PathType Leaf) { return $Destination }
+    if (!(Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "내장 AI 파일을 찾을 수 없습니다. $Archive" }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $staging = Join-Path $RuntimeRoot ('engine-v1-' + [Guid]::NewGuid().ToString('N'))
+    $parent = (Resolve-Path -LiteralPath (Split-Path $Destination)).Path
+    $staging = Join-Path $parent ((Split-Path $Destination -Leaf) + '-' + [Guid]::NewGuid().ToString('N'))
     New-Item -Path $staging -ItemType Directory | Out-Null
     try {
-        Write-Host '내장 AI 실행 파일을 준비하는 중…'
-        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
-        $required = 'python\python.exe', 'advisor\SpireAdvisor.dll', 'advisor\server\advisor_server.py'
-        foreach ($file in $required) {
+        Write-Host "내장 AI 실행 파일을 준비하는 중… $(Split-Path $Archive -Leaf)"
+        [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $staging)
+        foreach ($file in $Required) {
             if (!(Test-Path -LiteralPath (Join-Path $staging $file) -PathType Leaf)) {
                 throw "내장 AI 파일이 손상되었습니다. $file"
             }
         }
         Write-Text (Join-Path $staging 'ready') '1'
-        [IO.Directory]::Move($staging, $engine)
+        [IO.Directory]::Move($staging, $Destination)
     } finally {
         if (Test-Path -LiteralPath $staging) {
             $target = (Resolve-Path -LiteralPath $staging).Path
-            if ((Split-Path $target) -eq (Resolve-Path -LiteralPath $RuntimeRoot).Path) {
+            if ((Split-Path $target) -eq $parent) {
                 Remove-Item -LiteralPath $target -Recurse -Force
             }
         }
     }
-    $engine
+    $Destination
+}
+function Get-BundledAi {
+    $archive = Join-Path $PSScriptRoot 'SpireDuel.AI-v1.zip'
+    if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
+        $archive = Join-Path $PSScriptRoot 'build\SpireDuel.AI-v1.zip'
+    }
+    Expand-BundledAi $archive (Join-Path $RuntimeRoot 'engine-v1') @(
+        'python\python.exe', 'advisor\SpireAdvisor.dll', 'advisor\server\advisor_server.py'
+    )
+}
+function Get-BundledAdvisor($Engine) {
+    if ($release.version -ne 'v0.115.0') { return (Join-Path $Engine 'advisor') }
+    Expand-BundledAi (Join-Path $assets 'SpireAdvisor-v1.9.0.zip') (Join-Path $Engine 'advisor-v1.9.0') @(
+        'SpireAdvisor.dll', 'SpireAdvisor.json', 'server\advisor_server.py', 'vocab\vocab.json'
+    )
 }
 function Copy-Tree($From, $To, [switch]$GameFiles) {
     $options = @('/E','/R:1','/W:1','/NFL','/NDL','/NJH','/NJS','/NP','/XJ')
@@ -229,7 +239,7 @@ try {
         Set-Content -LiteralPath $bootFile -Value $release.commit
     }
     if ($PrepareOnly) {
-        $null = Get-BundledAi
+        $null = Get-BundledAdvisor (Get-BundledAi)
         Write-Host '첫 실행용 파일 준비 완료'
         return
     }
@@ -260,7 +270,7 @@ try {
 
     if (!$AdvisorPath -or !$ModelsPath -or !$PythonPath) {
         $engine = Get-BundledAi
-        if (!$AdvisorPath) { $AdvisorPath = Join-Path $engine 'advisor' }
+        if (!$AdvisorPath) { $AdvisorPath = Get-BundledAdvisor $engine }
         if (!$ModelsPath) { $ModelsPath = Join-Path $engine 'models' }
         if (!$PythonPath) { $PythonPath = Join-Path $engine 'python\python.exe' }
     }
@@ -273,9 +283,8 @@ try {
         throw "$Character 모델 파일이 필요합니다. $ModelsPath"
     }
     if ((Resolve-Path -LiteralPath $AdvisorPath).Path -ne $advisor) { Copy-Tree $AdvisorPath $advisor }
-    if ($release.version -eq 'v0.115.0') {
-        Copy-Item -LiteralPath (Join-Path $assets 'SpireAdvisor-v0.115.0.bin') -Destination (Join-Path $advisor 'SpireAdvisor.dll') -Force
-    }
+    $advisorManifest = Read-Json (Join-Path $advisor 'SpireAdvisor.json')
+    Write-Host "AI 실행 파일 · SpireAdvisor $($advisorManifest.version)"
     $portPicker = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $portPicker.Start()
     $port = $portPicker.LocalEndpoint.Port

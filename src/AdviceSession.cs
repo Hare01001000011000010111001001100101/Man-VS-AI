@@ -14,8 +14,10 @@ namespace SpireDuel;
 
 internal sealed class AdviceSession : IDisposable
 {
+    private static readonly string AdvisorDirectory = SelectAdvisorDirectory();
     private static AdviceSession? bundledSession;
     private readonly string runtime;
+    private string GuideDirectory => Path.Combine(runtime, AdvisorDirectory == "advisor" ? "guide" : "guide-v1.9.0");
     private Type? entry;
     private MethodInfo? labelAction;
     private object? loop;
@@ -25,6 +27,13 @@ internal sealed class AdviceSession : IDisposable
     internal bool AllowFrames { get; set; }
 
     internal AdviceSession(string runtimeRoot) => runtime = runtimeRoot;
+
+    internal static bool IsBundledReady(string runtimeRoot)
+    {
+        string engine = Path.Combine(runtimeRoot, "engine-v1");
+        return File.Exists(Path.Combine(engine, "ready")) &&
+            (AdvisorDirectory == "advisor" || File.Exists(Path.Combine(engine, AdvisorDirectory, "ready")));
+    }
 
     internal bool TryConnect()
     {
@@ -40,7 +49,7 @@ internal sealed class AdviceSession : IDisposable
             }
             else
             {
-                if (!File.Exists(Path.Combine(engine, "ready"))) return false;
+                if (!IsBundledReady(runtime)) return false;
                 StartBundledAdvisor(engine, existing);
             }
         }
@@ -93,13 +102,13 @@ internal sealed class AdviceSession : IDisposable
 
     private void StartBundledAdvisor(string engine, Assembly? existing)
     {
-        string data = Path.Combine(runtime, "guide");
-        string source = Path.Combine(engine, "advisor");
+        string data = GuideDirectory;
+        string source = Path.Combine(engine, AdvisorDirectory);
         string dll = Path.Combine(data, "SpireAdvisor.dll");
         Directory.CreateDirectory(data);
         if (existing == null)
         {
-            File.Copy(AdvisorAssembly(source), dll, overwrite: true);
+            File.Copy(Path.Combine(source, "SpireAdvisor.dll"), dll, overwrite: true);
             string vocabulary = Path.Combine(source, "vocab");
             foreach (var file in Directory.EnumerateFiles(vocabulary, "*", SearchOption.AllDirectories))
             {
@@ -146,7 +155,7 @@ internal sealed class AdviceSession : IDisposable
         finally { Environment.SetEnvironmentVariable(logVariable, previous); }
     }
 
-    private static string AdvisorAssembly(string bundledFolder)
+    private static string SelectAdvisorDirectory()
     {
         string? gameFolder = Path.GetDirectoryName(Environment.ProcessPath);
         if (gameFolder != null)
@@ -157,11 +166,10 @@ internal sealed class AdviceSession : IDisposable
                 var release = JsonNode.Parse(File.ReadAllText(releasePath));
                 if (release?["version"]?.GetValue<string>() == "v0.115.0" &&
                     release["commit"]?.GetValue<string>() == "5b7e59a8")
-                    return Path.Combine(Path.GetDirectoryName(typeof(DuelMod).Assembly.Location)!,
-                        "assets", "SpireAdvisor-v0.115.0.bin");
+                    return "advisor-v1.9.0";
             }
         }
-        return Path.Combine(bundledFolder, "SpireAdvisor.dll");
+        return "advisor";
     }
 
     private static bool BlockGameInput() => false;
@@ -171,8 +179,8 @@ internal sealed class AdviceSession : IDisposable
     {
         server?.Dispose();
         server = null;
-        string advisor = Path.Combine(engine, "advisor");
-        string log = Path.Combine(runtime, "guide", "server.log");
+        string advisor = Path.Combine(engine, AdvisorDirectory);
+        string log = Path.Combine(GuideDirectory, "server.log");
         var info = new ProcessStartInfo(Path.Combine(engine, "python", "python.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = advisor,

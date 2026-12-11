@@ -18,7 +18,7 @@ internal sealed class DuelReview
     private const double MinimumChange = .0005;
 
     internal sealed record Moment(int Floor, int Turn, string Action, double Before, double After,
-        string? Context = null, string? Recommendation = null, string Language = "kor")
+        string? Context = null, string? Recommendation = null, string Language = "kor", bool IsCombatTurn = false)
     {
         internal double Change => After - Before;
         internal bool DiffersFromRecommendation =>
@@ -27,7 +27,11 @@ internal sealed class DuelReview
 
     // Keep reading the Drops array written by older test builds.
     private sealed record SavedReview(int Compared, Moment[]? Drops, Moment? Rise = null);
-    private sealed record Question(long Serial, int Episode, int Step, int Floor, int Turn, string Context);
+    private readonly record struct CombatTurn(int Episode, int Floor, int Number);
+    private sealed record Question(long Serial, int Episode, int Step, int Floor, int Turn, string Context, bool StartsTurn = false)
+    {
+        internal CombatTurn? TurnKey => Turn > 0 ? new CombatTurn(Episode, Floor, Turn) : null;
+    }
     private sealed record Estimate(Question Question, JsonObject Reply, double WinRate);
     private sealed record ChosenAction(Estimate Estimate, string Label, string? Recommendation);
     private static readonly HashSet<Type> PatchedLoops = new();
@@ -36,8 +40,12 @@ internal sealed class DuelReview
     private Question? sent;
     private Estimate? latest;
     private ChosenAction? chosen;
+    private CombatTurn? lastAskedTurn;
+    private Estimate? turnBaseline;
+    private ChosenAction? firstDeviation;
     private long lastSerial = -1;
     private int episode = -1;
+    private bool resuming;
     private bool savePending;
     private bool reportedSaveError;
     internal int Compared { get; private set; }
@@ -49,6 +57,7 @@ internal sealed class DuelReview
     internal DuelReview(string match, bool resumed)
     {
         savePath = Path.Combine(match, "human-review.json");
+        resuming = resumed;
         if (!resumed) return;
         try
         {
@@ -57,10 +66,10 @@ internal sealed class DuelReview
                 Compared = Math.Max(0, saved.Compared);
                 BiggestFall = saved.Drops
                     ?.Where(moment => moment is { Change: <= -MinimumChange, DiffersFromRecommendation: true } &&
-                        HasValidEstimates(moment))
+                        CanRank(moment))
                     .MinBy(moment => moment.Change);
                 if (saved.Rise is { Change: >= MinimumChange, DiffersFromRecommendation: true } rise &&
-                    HasValidEstimates(rise))
+                    CanRank(rise))
                     BiggestRise = rise;
             }
         }
@@ -100,14 +109,23 @@ internal sealed class DuelReview
             review.episode = ____lastEpisode;
             review.latest = null;
             review.chosen = null;
+            review.lastAskedTurn = null;
+            review.ResetTurn();
         }
         review.sent = null;
         if (!____askedOpen || ____shownMapPeek || ____askedReply != null) return;
         var run = RunManager.Instance.DebugOnlyGetState()!;
         var combat = CombatManager.Instance;
-        int turn = combat.IsInProgress ? combat.DebugOnlyGetState()?.RoundNumber ?? 0 : 0;
-        string context = ContextName(run, decisionKind?.GetValue(__instance)?.ToString(), turn);
-        review.sent = new Question(____serial, ____lastEpisode, ____askedStep, run.TotalFloor, turn, context);
+        string? kind = decisionKind?.GetValue(__instance)?.ToString();
+        int turn = combat.IsInProgress && run.CurrentRoom is CombatRoom && kind is not ("Map" or "Reward" or "CardReward" or "Bundle")
+            ? run.Players[0].PlayerCombatState?.TurnNumber ?? 0
+            : 0;
+        string context = ContextName(run, kind, turn);
+        var question = new Question(____serial, ____lastEpisode, ____askedStep, run.TotalFloor, turn, context);
+        bool startsTurn = question.TurnKey != null && question.TurnKey != review.lastAskedTurn && !review.resuming;
+        review.lastAskedTurn = question.TurnKey;
+        review.resuming = false;
+        review.sent = question with { StartsTurn = startsTurn };
     }
 
     private static string ContextName(RunState run, string? kind, int turn)
@@ -135,8 +153,10 @@ internal sealed class DuelReview
         if (review.latest is not { } estimate || !ReferenceEquals(estimate.Reply, ____askedReply) ||
             estimate.Question.Step != ____prevStepId || ____prevAction < 0 || ____prevAction >= ____askedLabels.Count) return;
         var label = AdviceText.ReviewLabel(____askedLabels[____prevAction]);
-        if (!string.IsNullOrWhiteSpace(label))
-            review.chosen = new ChosenAction(estimate, label, RecommendedChoice(estimate.Reply, ____askedLabels));
+        if (string.IsNullOrWhiteSpace(label)) return;
+        var choice = new ChosenAction(estimate, label, RecommendedChoice(estimate.Reply, ____askedLabels));
+        if (estimate.Question.Turn > 0) review.NoteTurnChoice(choice);
+        else review.chosen = choice;
     }
 
     private static string? RecommendedChoice(JsonObject reply, List<string> labels)
@@ -168,14 +188,60 @@ internal sealed class DuelReview
                 pwin, previous.Context, prior.Recommendation, DuelText.Language));
         }
         review.chosen = null;
-        review.latest = new Estimate(question, ____reply, pwin);
+        var current = new Estimate(question, ____reply, pwin);
+        review.ObserveTurn(current);
+        review.latest = current;
+    }
+
+    private void NoteTurnChoice(ChosenAction choice)
+    {
+        if (firstDeviation != null || turnBaseline == null ||
+            choice.Estimate.Question.TurnKey != turnBaseline.Question.TurnKey ||
+            string.IsNullOrWhiteSpace(choice.Recommendation) ||
+            string.Equals(choice.Label, choice.Recommendation, StringComparison.Ordinal)) return;
+        firstDeviation = choice;
+    }
+
+    private void ObserveTurn(Estimate estimate)
+    {
+        var next = estimate.Question.TurnKey;
+        if (next == null)
+        {
+            ResetTurn();
+            return;
+        }
+        var previous = turnBaseline?.Question.TurnKey;
+        if (next == previous) return;
+        if (estimate.Question.StartsTurn && previous is { } turn &&
+            next.Value == (turn with { Number = turn.Number + 1 }))
+        {
+            if (firstDeviation is { } deviation)
+            {
+                Record(new Moment(turn.Floor, turn.Number, deviation.Label, turnBaseline!.WinRate,
+                    estimate.WinRate, turnBaseline.Question.Context, deviation.Recommendation, DuelText.Language,
+                    IsCombatTurn: true));
+            }
+            else
+            {
+                Compared++;
+                savePending = true;
+            }
+        }
+        ResetTurn();
+        if (estimate.Question.StartsTurn) turnBaseline = estimate;
+    }
+
+    private void ResetTurn()
+    {
+        turnBaseline = null;
+        firstDeviation = null;
     }
 
     internal void Record(Moment moment)
     {
         Compared++;
         savePending = true;
-        if (!moment.DiffersFromRecommendation) return;
+        if (!moment.DiffersFromRecommendation || !CanRank(moment)) return;
 
         if (moment.Change >= MinimumChange &&
             (BiggestRise == null || moment.Change > BiggestRise.Change))
@@ -203,9 +269,50 @@ internal sealed class DuelReview
         }
     }
 
-    private static bool HasValidEstimates(Moment moment) => IsWinRate(moment.Before) && IsWinRate(moment.After);
+    // Old save files have combat samples for single actions. They cannot be compared with complete turns.
+    private static bool CanRank(Moment moment) =>
+        (moment.Turn == 0 || moment.IsCombatTurn) && IsWinRate(moment.Before) && IsWinRate(moment.After);
 
     private static bool IsWinRate(double number) => double.IsFinite(number) && number is >= 0 and <= 1;
+
+#if SPIREDUEL_TESTS
+    internal static void VerifyTurnGrouping(string match)
+    {
+        Directory.CreateDirectory(match);
+        var review = new DuelReview(match, resumed: false);
+        Estimate Sample(int turn, double rate, bool atStart, int floor = 2) =>
+            new(new Question(0, 1, 0, floor, turn, "테스트 전투", atStart), new JsonObject(), rate);
+
+        var start = Sample(1, .75, atStart: true);
+        review.ObserveTurn(start);
+        review.NoteTurnChoice(new ChosenAction(start, "타격을 사용", "타격을 사용"));
+        var later = Sample(1, .97, atStart: false);
+        review.ObserveTurn(later);
+        review.NoteTurnChoice(new ChosenAction(later, "수비를 사용", "무력화를 사용"));
+        review.NoteTurnChoice(new ChosenAction(later, "턴을 종료", "타격을 사용"));
+        if (review.Compared != 0) throw new InvalidOperationException("A single combat action entered the turn review.");
+
+        var second = Sample(2, .70, atStart: true);
+        review.ObserveTurn(second);
+        if (review.BiggestFall is not
+            { Floor: 2, Turn: 1, IsCombatTurn: true, Before: .75, After: .70, Action: "수비를 사용", Recommendation: "무력화를 사용" } ||
+            review.BiggestRise != null || review.Compared != 1)
+            throw new InvalidOperationException("The turn review did not use the two opening estimates and first differing choice.");
+
+        review.NoteTurnChoice(new ChosenAction(second, "턴을 종료", "타격을 사용"));
+        review.ObserveTurn(Sample(3, .3, atStart: false));
+        review.ObserveTurn(Sample(4, .99, atStart: true));
+        review.ObserveTurn(Sample(1, .2, atStart: true, floor: 3));
+        if (review.Compared != 1)
+            throw new InvalidOperationException("A mid-turn, missing or different encounter estimate completed a turn.");
+
+        review.Save();
+        var restored = new DuelReview(match, resumed: true);
+        if (restored.BiggestFall is not { Turn: 1, IsCombatTurn: true, Before: .75, After: .70 } || restored.Compared != 1)
+            throw new InvalidOperationException("A saved turn review did not restore its scoring interval.");
+        GD.Print("[SpireDuel] Verified that combat review compares only consecutive turn openings and displays the first deviation");
+    }
+#endif
 }
 
 public static partial class DuelMod

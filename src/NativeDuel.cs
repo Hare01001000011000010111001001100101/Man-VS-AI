@@ -475,7 +475,7 @@ public static partial class DuelMod
         try
         {
             string runtime = ReadRuntimeRoot();
-            if (File.Exists(Path.Combine(runtime, "engine-v1", "ready")) &&
+            if (AdviceSession.IsBundledReady(runtime) &&
                 File.Exists(Path.Combine(runtime, "prepared")) &&
                 File.Exists(Path.Combine(runtime, "game", "SlayTheSpire2.exe"))) return;
             if (!File.Exists(Path.Combine(ModPath, "SpireDuel.AI-v1.zip"))) return;

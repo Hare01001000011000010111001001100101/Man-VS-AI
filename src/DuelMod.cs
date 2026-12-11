@@ -82,6 +82,9 @@ public static partial class DuelMod
             while (NGame.Instance == null) await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             game = NGame.Instance;
             await game.GameStartupComplete;
+#if SPIREDUEL_TESTS
+            if (await RunFloorEngineReplayCheck()) return;
+#endif
             harmony.Patch(AccessTools.Method(typeof(NMapScreen), nameof(NMapScreen.OnMapPointSelectedLocally)),
                 prefix: Patch(nameof(BeforeMapChoice)));
             harmony.Patch(AccessTools.Method(typeof(RunManager), nameof(RunManager.EnterNextAct)),

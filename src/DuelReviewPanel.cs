@@ -33,7 +33,9 @@ internal sealed class DuelReviewPanel
         content.AddChild(header);
         AddRule(header, fadesIn: true);
         var title = DuelHud.Text(DuelText.Get("승률 복기", "Run Review", "胜率复盘"), 26, Parchment, FontType.Bold);
-        title.TooltipText = DuelText.Get("AI가 추정한 완주 확률이 가장 크게 오르거나 떨어진 순간", "The largest changes in the AI’s estimated chance of completing the run", "AI 估算的通关概率变化最大的时刻");
+        title.TooltipText = DuelText.Get("전투는 내 턴 시작부터 다음 내 턴 시작까지, 그 밖의 상황은 선택 하나씩 비교합니다.",
+            "Combat compares one player-turn start to the next. Elsewhere, each choice is scored individually.",
+            "战斗比较相邻两个玩家回合的开始时刻，其他场景逐个比较选择。");
         title.MouseFilter = Control.MouseFilterEnum.Pass;
         header.AddChild(title);
         AddRule(header, fadesIn: false);
@@ -112,6 +114,13 @@ internal sealed class DuelReviewPanel
         choices.AddThemeColorOverride("default_color", Ink);
         entry.AddChild(choices);
         bool korean = DuelText.Language == "kor" && moment.Language == "kor";
+        if (moment.IsCombatTurn)
+        {
+            choices.PushColor(FadedInk);
+            choices.AddText(DuelText.Get("이 턴의 첫 차이", "First differing choice this turn", "本回合首个不同的选择"));
+            choices.Pop();
+            choices.AddText("\n");
+        }
         if (moment.DiffersFromRecommendation)
         {
             choices.AddText(korean ? "AI는 " : DuelText.Get("AI 추천  ", "AI recommendation    ", "AI 建议  "));
