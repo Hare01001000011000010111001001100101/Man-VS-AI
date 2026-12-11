@@ -1,7 +1,7 @@
 {
   "id": "SpireDuel",
   "name": "Man VS AI",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "author": "Local",
   "description": "Start a shared-seed match against SpireAdvisor from the main menu.",
   "min_game_version": "0.114.0",

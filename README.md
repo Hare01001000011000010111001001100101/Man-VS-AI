@@ -2,9 +2,9 @@
 
 슬레이 더 스파이어 2에서 AI와 누가 더 멀리 오르는지 겨루는 모드입니다. 같은 시드, 캐릭터, 승천으로 시작하고, 맵의 경로부터 전투와 보상까지 각자 선택합니다.
 
-**0.3.2 베타 · Windows 64비트 · 슬레이 더 스파이어 2 v0.114.0 / v0.115.0**
+**0.3.3 베타 · Windows 64비트 · 슬레이 더 스파이어 2 v0.114.0 / v0.115.0**
 
-[Steam 창작마당](https://steamcommunity.com/sharedfiles/filedetails/?id=3853895536) · [0.3.2 설치 ZIP](https://github.com/Hare01001000011000010111001001100101/Man-VS-AI/releases/download/v0.3.2/Man-VS-AI-0.3.2-Windows-x64.zip) · [변경 내역](https://github.com/Hare01001000011000010111001001100101/Man-VS-AI/releases)
+[Steam 창작마당](https://steamcommunity.com/sharedfiles/filedetails/?id=3853895536) · [0.3.3 설치 ZIP](https://github.com/Hare01001000011000010111001001100101/Man-VS-AI/releases/download/v0.3.3/Man-VS-AI-0.3.3-Windows-x64.zip) · [변경 내역](https://github.com/Hare01001000011000010111001001100101/Man-VS-AI/releases)
 
 ![왼쪽에 대결 진행 상황과 조언 버튼이 보이고 오른쪽에 AI 관전창이 열린 전투](screenshots/duel-and-spectator.png)
 
@@ -31,7 +31,7 @@
 ### GitHub에서 수동 설치
 
 1. 게임을 종료합니다. 같은 모드를 창작마당에서 구독 중이면 중복 로딩을 막기 위해 먼저 구독을 취소합니다.
-2. [Man-VS-AI-0.3.2-Windows-x64.zip](https://github.com/Hare01001000011000010111001001100101/Man-VS-AI/releases/download/v0.3.2/Man-VS-AI-0.3.2-Windows-x64.zip)을 내려받아 압축을 풉니다.
+2. [Man-VS-AI-0.3.3-Windows-x64.zip](https://github.com/Hare01001000011000010111001001100101/Man-VS-AI/releases/download/v0.3.3/Man-VS-AI-0.3.3-Windows-x64.zip)을 내려받아 압축을 풉니다.
 3. Steam 라이브러리에서 **슬레이 더 스파이어 2 → 관리 → 로컬 파일 보기**로 게임 폴더를 엽니다. 그 안의 `mods`에 압축을 풀어 나온 `SpireDuel` 폴더를 넣습니다. `mods` 폴더가 없으면 만들어 주세요.
 4. 게임을 열고 **설정 → 모드**에서 **Man VS AI**를 켭니다. 재시작 안내가 나오면 게임을 다시 실행합니다.
 
