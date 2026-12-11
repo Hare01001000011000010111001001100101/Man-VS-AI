@@ -82,6 +82,7 @@ public static partial class DuelMod
             while (NGame.Instance == null) await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             game = NGame.Instance;
             await game.GameStartupComplete;
+            if (ai && DisplayServer.GetName() != "headless") MuteWorkerFmod();
 #if SPIREDUEL_TESTS
             if (await RunFloorEngineReplayCheck()) return;
 #endif
@@ -133,6 +134,26 @@ public static partial class DuelMod
     }
 
     private static HarmonyMethod Patch(string method) => new(typeof(DuelMod), method);
+
+    private static void MuteWorkerFmod()
+    {
+        // FMOD has a separate output from Godot's audio driver.
+        if (Engine.HasSingleton("FmodServer"))
+        {
+            var master = Engine.GetSingleton("FmodServer").Call("get_bus", "bus:/").AsGodotObject();
+            if (master != null && master.Call("is_valid").AsBool())
+            {
+                master.Call("set_mute", true);
+                if (master.Call("get_mute").AsBool())
+                {
+                    GD.Print("[SpireDuel] AI FMOD master bus muted");
+                    return;
+                }
+            }
+        }
+
+        GD.PushWarning("[SpireDuel] Could not mute the AI FMOD master bus");
+    }
 
     private static async Task LaunchAsync()
     {

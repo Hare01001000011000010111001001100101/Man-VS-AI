@@ -121,6 +121,9 @@ function Start-LocalGame($Side, $ProfileId, $ParentWindow) {
     $settings.window_position = @{ X = 24; Y = 42 }
     if ($Side -eq 'ai') {
         $settings.volume_master = 0
+        $settings.volume_sfx = 0
+        $settings.volume_bgm = 0
+        $settings.volume_ambience = 0
     } else {
         $settings.window_size = @{ X = 1280; Y = 720 }
         if ($verifyNative) { $settings.fullscreen = $true }
@@ -152,6 +155,7 @@ function Start-LocalGame($Side, $ProfileId, $ParentWindow) {
     if ($DeathReplay) { $info.EnvironmentVariables['STS2_DUEL_REPLAY_ROLE'] = $DeathReplay }
     $gameArgs = @('--force-steam=off', "--clientId=$ProfileId", '--log-file', (Join-Path $sideDir 'game.log'))
     if ($verifyNative -and $Side -eq 'human') { $gameArgs += '--fullscreen' } else { $gameArgs += '--windowed' }
+    if ($Side -eq 'ai' -and !$HeadlessSmoke) { $gameArgs += @('--audio-driver', 'Dummy') }
     if ($HeadlessSmoke) {
         $gameArgs += '--headless'
         $info.EnvironmentVariables['STS2_DUEL_SMOKE'] = '1'
