@@ -1,0 +1,11 @@
+build/
+dist/
+runtime/
+backups/
+*.dll
+*.exe
+*.bin
+*.zip
+*.pt
+*.log
+*.user
